@@ -1,0 +1,8 @@
+{
+  "games": 2000,
+  "meWinRate": "50.3%",
+  "tieRate": "0.0%",
+  "gamesWithLeadSwap": "77.5%",
+  "fateFlippedWinner": "39.1%",
+  "trailingAt20sThenWon": "50.4%"
+}
