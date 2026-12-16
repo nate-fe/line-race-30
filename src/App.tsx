@@ -15,14 +15,17 @@ import {
   botStep,
   buildCourse,
   cleanLine,
+  diceFaces,
   isSwapChar,
   lineError,
   newBot,
+  newState,
   resolveItem,
   type Bot,
-  type Flip,
+  type Fate,
   type Item,
   type LineError,
+  type State,
 } from "@/game/engine"
 
 const READY = 1 // 준비 1초 + 한 판 25초 = 26초
@@ -30,6 +33,7 @@ const CATCH = 84 // 바구니 줄의 위치(레인 높이 %)
 const GHOST = "오늘 점심 뭐 먹지?"
 const SHADOW_SKILL = 0.8
 const REPO = "https://github.com/nate-fe/line-race-30"
+const NAME = ["나", "그림자"] as const
 
 type Phase = "idle" | "play" | "done"
 type Fx = { at: number; caught: [boolean, boolean] }
@@ -40,8 +44,8 @@ interface Run {
   fx: Map<number, Fx>
   meCol: number
   bot: Bot
-  score: [number, number]
-  flips: Flip[]
+  st: State
+  fate: Fate | null
   t0: number
 }
 
@@ -55,6 +59,14 @@ function lineFromUrl() {
 const ERR_TEXT: Record<Exclude<LineError, null>, string> = {
   empty: "한 줄을 적어야 판이 생겨요. 아무 문장이나 괜찮아요.",
   "no-letter": "띄어쓰기·기호만으로는 점수 글자가 없어요. 글자를 하나 이상 넣어 주세요.",
+}
+
+/** 지금 주사위를 굴린다면: 누가, 눈 몇 개로, 몇 % 로 뒤집는지 */
+function odds(st: State) {
+  if (st.score[0] === st.score[1]) return null
+  const roller: 0 | 1 = st.score[0] < st.score[1] ? 0 : 1
+  const faces = diceFaces(st, roller)
+  return { roller, faces, pct: Math.round((faces / 6) * 100) }
 }
 
 export default function App() {
@@ -83,8 +95,8 @@ export default function App() {
       fx: new Map(),
       meCol: 1,
       bot: newBot(),
-      score: [0, 0],
-      flips: [],
+      st: newState(),
+      fate: null,
       t0: nowSec() + READY,
     }
     const u = new URL(window.location.href)
@@ -103,7 +115,7 @@ export default function App() {
     setTick((t) => t + 1)
   }
 
-  // 게임 루프
+  // 게임 루프. 25초가 되면 무조건 끝낸다.
   useEffect(() => {
     if (phase !== "play") return
     let raf = 0
@@ -111,14 +123,13 @@ export default function App() {
       const R = run.current!
       const now = nowSec() - R.t0
       if (now >= 0) {
-        botStep(R.bot, now, R.items, R.ids, R.score[1], R.score[0], Math.random, SHADOW_SKILL)
+        botStep(R.bot, now, R.items, R.ids, 1, R.st, Math.random, SHADOW_SKILL)
         for (const it of R.items) {
           if (R.ids.has(it.id) || it.arrive > now) continue
           R.ids.add(it.id)
-          const res = resolveItem(it, [R.meCol, R.bot.col], R.score, Math.random)
-          R.score = res.score
+          const res = resolveItem(it, [R.meCol, R.bot.col], R.st, Math.random)
           R.fx.set(it.id, { at: now, caught: res.caught })
-          if (res.flip) R.flips.push(res.flip)
+          if (res.fate) R.fate = res.fate
         }
       }
       setTick((t) => t + 1)
@@ -165,18 +176,21 @@ export default function App() {
   }, [phase])
 
   const R = run.current
-  const playing = phase === "play" && R
-  const now = R && phase !== "idle" ? Math.min(PLAY, nowSec() - R.t0) : 1.75
-  const previewLine = cleanLine(line) || GHOST
-  const items = R && phase === "play" ? R.items : phase === "done" ? [] : buildCourse(previewLine)
-  const ghost = !R || phase === "idle" ? !cleanLine(line) : false
-  const score: [number, number] = R && phase !== "idle" ? R.score : [0, 0]
-  const cols: [number, number] = R && phase !== "idle" ? [R.meCol, R.bot.col] : [1, 1]
-  const fx = R && phase !== "idle" ? R.fx : new Map<number, Fx>()
+  const live = R && phase !== "idle"
+  const playing = phase === "play" && !!R
   const done = phase === "done"
-  const lastFlip = R?.flips.at(-1)
-  const recentFlip = playing && lastFlip && now - lastFlip.at < 1.4 ? lastFlip : null
-  const fateFalling = playing && now > PLAY - FALL - 0.2
+  const now = live ? Math.min(PLAY, nowSec() - R.t0) : 1.75
+  const previewLine = cleanLine(line) || GHOST
+  const items = playing ? R.items : done ? [] : buildCourse(previewLine)
+  const ghost = !live && !cleanLine(line)
+  const st: State = live ? R.st : newState()
+  const cols: [number, number] = live ? [R.meCol, R.bot.col] : [1, 1]
+  const fx = live ? R.fx : new Map<number, Fx>()
+  const fate = live ? R.fate : null
+  const showFate = playing && fate && now - fate.at < 1.6 ? fate : null
+  const fateFalling = playing && !fate && now > PLAY - FALL - 0.2
+  const od = odds(st)
+  const incoming = playing ? R.items.find((it) => it.kind === "swap" && !R.ids.has(it.id) && it.arrive - now < 1.4) : undefined
 
   const chars = Array.from(cleanLine(line))
   const swapCount = chars.filter(isSwapChar).length
@@ -190,6 +204,33 @@ export default function App() {
     }
   }
 
+  // 상태 한 줄: 지금 판에서 운이 누구에게 얼마나 있는지 숫자로 보여 준다.
+  let title = "같은 판을 나와 그림자가 나란히 달립니다"
+  let desc = "글자 +1 (큰 글자 +3). ⇄ 는 마지막 운명 주사위의 눈이 됩니다. 지는 쪽은 역전 확률을 올리고, 이기는 쪽은 막습니다."
+  if (playing && now < 0) {
+    title = "준비 — 1초 뒤 시작, 25초면 끝"
+    desc = "← → (또는 A D, 아래 버튼)로 바구니를 옮겨 떨어지는 글자를 받으세요."
+  } else if (fateFalling) {
+    title = "🎲 운명 주사위가 떨어진다"
+    desc = od
+      ? `${NAME[od.roller]}가 눈 ${od.faces}개로 굴립니다 — 1~${od.faces} 이 나오면 점수 맞바꿈 (${od.pct}%).`
+      : "동점이면 홀수는 나, 짝수는 그림자가 1점."
+  } else if (playing) {
+    if (incoming) {
+      title =
+        st.score[0] < st.score[1]
+          ? "⇄ 가 온다 — 지고 있으니 받으면 역전 확률 +17%"
+          : st.score[0] > st.score[1]
+            ? "⇄ 가 온다 — 이기고 있으니 받으면 그림자 역전 확률 −17%"
+            : "⇄ 가 온다 — 받아 두면 나중에 지고 있을 때 눈이 된다"
+    } else {
+      title = "글자를 받으세요"
+    }
+    desc = od
+      ? `지금 끝나면 ${NAME[od.roller]}가 눈 ${od.faces}개로 굴려 ${od.pct}% 확률로 뒤집힙니다. (기본 2눈 + ${NAME[od.roller]} ⇄ ${st.tokens[od.roller]} − ${NAME[1 - od.roller]} ⇄ ${st.tokens[1 - od.roller]})`
+      : "동점 — 지금 끝나면 주사위 홀짝으로 1점이 갈립니다."
+  }
+
   return (
     <main className="mx-auto flex min-h-svh w-full max-w-md flex-col gap-3 px-3 py-3 sm:py-6">
       <header className="flex items-baseline justify-between gap-2">
@@ -199,10 +240,15 @@ export default function App() {
 
       {/* 나란히 비교: 점수 */}
       <div className="grid grid-cols-2 gap-2" aria-live="polite">
-        <ScoreCard label="나" hint="← →" value={score[0]} lead={score[0] > score[1]} tone="me" />
-        <ScoreCard label="그림자" hint="AI" value={score[1]} lead={score[1] > score[0]} tone="shadow" />
+        <ScoreCard label="나" value={st.score[0]} tokens={st.tokens[0]} lead={st.score[0] > st.score[1]} tone="me" />
+        <ScoreCard label="그림자" value={st.score[1]} tokens={st.tokens[1]} lead={st.score[1] > st.score[0]} tone="shadow" />
       </div>
-      <Progress value={phase === "idle" ? 0 : Math.max(0, (now / PLAY) * 100)} aria-label="남은 시간" />
+      <div className="flex items-center gap-2">
+        <Progress className="flex-1" value={phase === "idle" ? 0 : Math.max(0, (now / PLAY) * 100)} aria-label="지난 시간" />
+        <span className="w-12 text-right text-sm font-semibold tabular-nums">
+          {phase === "idle" ? "25초" : done ? "끝" : now < 0 ? "준비" : `${Math.ceil(PLAY - now)}초`}
+        </span>
+      </div>
 
       {/* 나란히 비교: 두 레인. 같은 판이 동시에 떨어진다 */}
       <div className="relative grid grid-cols-2 gap-2">
@@ -213,35 +259,24 @@ export default function App() {
           fx={fx}
           col={cols[0]}
           ghost={ghost}
-          result={done ? (score[0] > score[1] ? "win" : "lose") : null}
+          result={done ? (st.score[0] > st.score[1] ? "win" : "lose") : null}
           onTap={(d) => move(d)}
         />
-        <Lane side={1} items={items} now={now} fx={fx} col={cols[1]} ghost={ghost} result={done ? (score[1] > score[0] ? "win" : "lose") : null} />
+        <Lane side={1} items={items} now={now} fx={fx} col={cols[1]} ghost={ghost} result={done ? (st.score[1] > st.score[0] ? "win" : "lose") : null} />
         {playing && now < 0 && (
           <div className="absolute inset-0 grid place-items-center">
             <span className="rounded-xl bg-background/90 px-5 py-3 text-2xl font-bold shadow">준비</span>
           </div>
         )}
-        {recentFlip && <FlipBanner flip={recentFlip} />}
+        {showFate && <FateBanner fate={showFate} />}
       </div>
 
-      {/* 상태 한 줄 */}
       {done && R ? (
-        <ResultCard score={R.score} flips={R.flips} />
+        <ResultCard st={R.st} fate={R.fate} />
       ) : (
-        <Alert className={cn("min-h-[3.25rem]", fateFalling && "border-amber-500 bg-amber-50")}>
-          <AlertTitle>
-            {fateFalling
-              ? "마지막 운명 동전이 떨어진다"
-              : playing
-                ? "글자를 잡으세요 · ⇄ 는 걸어 볼지 피할지"
-                : "같은 판을 나와 그림자가 나란히 달립니다"}
-          </AlertTitle>
-          <AlertDescription>
-            {fateFalling
-              ? "앞면이면 점수가 통째로 뒤바뀝니다. 동점이면 앞면 쪽이 1점."
-              : "글자 +1 (큰 글자 +3) · ⇄ 를 잡으면 동전을 던져 앞면이면 두 점수를 맞바꿉니다."}
-          </AlertDescription>
+        <Alert className={cn("min-h-[4.5rem]", (fateFalling || incoming) && "border-amber-500 bg-amber-50")}>
+          <AlertTitle>{title}</AlertTitle>
+          <AlertDescription>{desc}</AlertDescription>
         </Alert>
       )}
 
@@ -287,9 +322,7 @@ export default function App() {
           )}
           <div className="flex min-h-6 flex-wrap items-center gap-1" aria-label="판이 될 글자">
             {chars.length === 0 ? (
-              <span className="text-xs text-muted-foreground">
-                적은 글자가 그대로 떨어집니다. 띄어쓰기·문장부호는 ⇄ 뒤집기 글자가 돼요.
-              </span>
+              <span className="text-xs text-muted-foreground">적은 글자가 그대로 떨어집니다. 띄어쓰기·문장부호는 ⇄ 가 돼요.</span>
             ) : (
               <>
                 {chars.map((c, i) =>
@@ -337,11 +370,12 @@ export default function App() {
 
       <footer className="mt-auto space-y-1 pt-2 text-xs leading-relaxed text-muted-foreground">
         <p>
-          로그인·이름·개인 맞춤은 일부러 뺐습니다. 열자마자 누구나 '나'로 시작합니다. 점수는 저장하지 않고,
-          같은 한 줄이면 같은 판이 나와 링크로 같은 판을 겨룰 수 있습니다. 동전은 매번 새로 던집니다.
+          한 판은 준비 1초 + 25초이고, 25초가 되면 무조건 결과로 바뀝니다(탭을 벗어나면 판을 멈춤). 로그인·이름·개인 맞춤은 일부러
+          뺐습니다. 점수는 저장하지 않고, 같은 한 줄이면 같은 판이라 링크로 같은 판을 겨룰 수 있습니다.
         </p>
         <p>
-          시뮬레이션 2,000판: 20초에 지고 있던 쪽이 이긴 판 50.4%, 마지막 운명 동전이 승패를 바꾼 판 39.1%.{" "}
+          같은 엔진 시뮬레이션(실력별 2,000판): 주사위로 승패가 뒤집힌 판 약 32%. 서툰 사람(정확도 0.5)도 34% 이기고, 잘하는
+          사람(1.0)은 68% 이깁니다.{" "}
           <a className="underline underline-offset-2" href={REPO} target="_blank" rel="noreferrer">
             코드·측정 방법
           </a>
@@ -351,13 +385,15 @@ export default function App() {
   )
 }
 
-function ScoreCard({ label, hint, value, lead, tone }: { label: string; hint: string; value: number; lead: boolean; tone: "me" | "shadow" }) {
+function ScoreCard({ label, value, tokens, lead, tone }: { label: string; value: number; tokens: number; lead: boolean; tone: "me" | "shadow" }) {
   return (
     <Card size="sm" className={cn("py-2 transition-colors", lead && (tone === "me" ? "ring-2 ring-sky-600" : "ring-2 ring-violet-600"))}>
       <CardContent className="flex items-center justify-between px-3">
         <div className="flex flex-col">
-          <span className={cn("text-sm font-semibold", tone === "me" ? "text-sky-700" : "text-violet-700")}>{label}</span>
-          <span className="text-[11px] text-muted-foreground">{lead ? "앞서는 중" : hint}</span>
+          <span className={cn("text-sm font-semibold", tone === "me" ? "text-sky-700" : "text-violet-700")}>
+            {label} {tone === "me" && <span className="font-normal text-muted-foreground">← →</span>}
+          </span>
+          <span className="text-[11px] text-amber-800">⇄ {tokens}개</span>
         </div>
         <span className="text-3xl font-bold tabular-nums">{value}</span>
       </CardContent>
@@ -388,7 +424,7 @@ function Lane({
   return (
     <div
       className={cn(
-        "relative h-[min(46svh,340px)] min-h-[240px] touch-manipulation overflow-hidden rounded-xl border bg-muted/50 select-none",
+        "relative h-[min(44svh,330px)] min-h-[230px] touch-manipulation overflow-hidden rounded-xl border bg-muted/50 select-none",
         me ? "border-sky-300" : "border-violet-300",
       )}
       onPointerDown={
@@ -404,9 +440,7 @@ function Lane({
     >
       <div className="pointer-events-none absolute inset-y-0 left-1/3 border-l border-dashed border-border" />
       <div className="pointer-events-none absolute inset-y-0 left-2/3 border-l border-dashed border-border" />
-      <span className={cn("absolute top-1.5 left-2 text-[11px] font-semibold", me ? "text-sky-700" : "text-violet-700")}>
-        {me ? "나" : "그림자"}
-      </span>
+      <span className={cn("absolute top-1.5 left-2 text-[11px] font-semibold", me ? "text-sky-700" : "text-violet-700")}>{me ? "나" : "그림자"}</span>
 
       {items.map((it) => {
         if (it.spawn > now) return null
@@ -420,11 +454,16 @@ function Lane({
           <div
             key={it.id}
             className={cn("absolute flex justify-center transition-opacity", ghost && "opacity-40", f && !caught && "opacity-25")}
-            style={{ top: `${y}%`, left: isFate ? 0 : `${(it.col * 100) / 3}%`, width: isFate ? "100%" : `${100 / 3}%`, transform: "translateY(-100%)" }}
+            style={{
+              top: `${y}%`,
+              left: isFate ? 0 : `${(it.col * 100) / 3}%`,
+              width: isFate ? "100%" : `${100 / 3}%`,
+              transform: "translateY(-100%)",
+            }}
           >
             {isFate ? (
               <span className="mx-1 flex h-9 w-full items-center justify-center rounded-md bg-amber-400 text-sm font-bold text-amber-950 shadow">
-                ⇄ 운명 동전
+                🎲 운명 주사위
               </span>
             ) : (
               <span
@@ -442,8 +481,10 @@ function Lane({
                 {it.kind === "char" && it.pts > 1 && (
                   <span className="absolute -top-2 -right-2 rounded-full bg-foreground px-1 text-[10px] leading-4 text-background">+3</span>
                 )}
-                {caught && it.kind === "char" && (
-                  <span className="absolute -top-5 text-xs font-bold text-emerald-700">+{it.pts}</span>
+                {caught && (
+                  <span className="absolute -top-5 text-xs font-bold whitespace-nowrap text-emerald-700">
+                    {it.kind === "char" ? `+${it.pts}` : "⇄+1"}
+                  </span>
                 )}
               </span>
             )}
@@ -468,51 +509,51 @@ function Lane({
   )
 }
 
-function FlipBanner({ flip }: { flip: Flip }) {
-  const who = flip.by === "fate" ? "운명 동전" : flip.by === "me" ? "내가 잡은 ⇄" : flip.by === "shadow" ? "그림자가 잡은 ⇄" : "둘 다 잡은 ⇄"
-  const tiedFate = flip.kind === "fate" && flip.before[0] === flip.before[1]
+function fateLine(f: Fate) {
+  if (f.roller === null) return `동점 → 주사위 ${f.roll} (${f.roll % 2 ? "홀수: 나" : "짝수: 그림자"} +1)`
+  return `${NAME[f.roller]}가 눈 ${f.faces}개로 굴림 → ${f.roll}`
+}
+
+function FateBanner({ fate }: { fate: Fate }) {
   return (
     <div className="pointer-events-none absolute inset-x-0 top-1/3 flex justify-center px-2">
       <div
         className={cn(
           "rounded-xl px-4 py-2 text-center shadow-lg motion-safe:animate-in motion-safe:zoom-in-90",
-          flip.heads ? "bg-amber-400 text-amber-950" : "bg-background text-foreground ring-1 ring-border",
+          fate.swapped ? "bg-amber-400 text-amber-950" : "bg-background text-foreground ring-1 ring-border",
         )}
         role="status"
       >
-        <div className="text-xs font-medium">{who} → 동전 {flip.heads ? "앞면" : "뒷면"}</div>
+        <div className="text-xs font-medium">🎲 {fateLine(fate)}</div>
         <div className="text-lg font-bold">
-          {tiedFate ? `동점 깨짐 ${flip.after[0]}:${flip.after[1]}` : flip.heads && flip.before[0] === flip.before[1] ? "동점이라 그대로" : flip.heads ? `뒤집혔다! ${flip.before[0]}:${flip.before[1]} → ${flip.after[0]}:${flip.after[1]}` : "그대로"}
+          {fate.roller === null
+            ? `${fate.after[0]} : ${fate.after[1]}`
+            : fate.swapped
+              ? `뒤집혔다! ${fate.before[0]}:${fate.before[1]} → ${fate.after[0]}:${fate.after[1]}`
+              : "막았다 — 그대로"}
         </div>
       </div>
     </div>
   )
 }
 
-function ResultCard({ score, flips }: { score: [number, number]; flips: Flip[] }) {
-  const win = score[0] > score[1]
-  const turned = flips.filter((f) => f.heads)
+function ResultCard({ st, fate }: { st: State; fate: Fate | null }) {
+  const win = st.score[0] > st.score[1]
+  let verdict = win ? "글자 점수대로 이겼다" : "글자 점수대로 졌다"
+  if (fate?.swapped) verdict = win ? "지고 있었는데 주사위가 뒤집어 줬다" : "이기고 있었는데 주사위에 뒤집혔다"
+  else if (fate && fate.roller !== null) verdict = win ? `그림자의 역전 주사위(${fate.faces}눈)를 막고 이겼다` : `역전 주사위(${fate.faces}눈)가 빗나갔다`
+  else if (fate) verdict = "동점이라 주사위 홀짝으로 갈렸다"
   return (
     <Card size="sm">
-      <CardContent className="space-y-2 px-3">
+      <CardContent className="space-y-1.5 px-3">
         <p className="text-base font-bold">
-          {win ? "이겼다!" : "졌다… 한 번 더?"} {score[0]} : {score[1]}
+          {win ? "이겼다!" : "졌다… 한 번 더?"} {st.score[0]} : {st.score[1]}
         </p>
+        <p className="text-sm font-semibold">{verdict}</p>
         <p className="text-sm text-muted-foreground">
-          동전 {flips.length}번 · 뒤집힘 {turned.length}번
-          {flips.length === 0 && " — ⇄ 를 아무도 안 잡았어요. 띄어쓰기를 늘리면 뒤집기가 많아집니다."}
+          글자로 번 점수 나 {st.letters[0]} : {st.letters[1]} 그림자 · 받은 ⇄ 나 {st.tokens[0]} : {st.tokens[1]} 그림자
+          {fate && ` · 🎲 ${fateLine(fate)}`}
         </p>
-        {flips.length > 0 && (
-          <ol className="flex flex-wrap gap-1">
-            {flips.map((f, i) => (
-              <li key={i}>
-                <Badge variant={f.heads ? "default" : "outline"} className={cn(f.heads && "bg-amber-400 text-amber-950")}>
-                  {f.at.toFixed(0)}초 {f.kind === "fate" ? "운명" : f.by === "me" ? "나" : f.by === "shadow" ? "그림자" : "둘다"} {f.heads ? "앞" : "뒤"}
-                </Badge>
-              </li>
-            ))}
-          </ol>
-        )}
       </CardContent>
     </Card>
   )

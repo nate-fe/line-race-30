@@ -1,8 +1,46 @@
 {
-  "games": 2000,
-  "meWinRate": "50.3%",
-  "tieRate": "0.0%",
-  "gamesWithLeadSwap": "77.5%",
-  "fateFlippedWinner": "39.1%",
-  "trailingAt20sThenWon": "50.4%"
+  "gamesPerSkill": 2000,
+  "shadowSkill": 0.8,
+  "rows": [
+    {
+      "mySkill": 0.5,
+      "myWinRate": "33.7%",
+      "fateSwappedGames": "31.9%",
+      "meBehindBeforeFate": "95.5%",
+      "meComebackWhenBehind": "32.3%",
+      "avgDiceFaces": "1.99"
+    },
+    {
+      "mySkill": 0.7,
+      "myWinRate": "44.8%",
+      "fateSwappedGames": "33.3%",
+      "meBehindBeforeFate": "70.3%",
+      "meComebackWhenBehind": "37.4%",
+      "avgDiceFaces": "2.25"
+    },
+    {
+      "mySkill": 0.8,
+      "myWinRate": "50.1%",
+      "fateSwappedGames": "33.0%",
+      "meBehindBeforeFate": "44.5%",
+      "meComebackWhenBehind": "37.0%",
+      "avgDiceFaces": "2.27"
+    },
+    {
+      "mySkill": 0.92,
+      "myWinRate": "61.9%",
+      "fateSwappedGames": "31.4%",
+      "meBehindBeforeFate": "11.7%",
+      "meComebackWhenBehind": "35.6%",
+      "avgDiceFaces": "2.14"
+    },
+    {
+      "mySkill": 1,
+      "myWinRate": "68.4%",
+      "fateSwappedGames": "31.3%",
+      "meBehindBeforeFate": "0.0%",
+      "meComebackWhenBehind": "0.0%",
+      "avgDiceFaces": "1.97"
+    }
+  ]
 }
